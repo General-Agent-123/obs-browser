@@ -15,6 +15,7 @@ import {
 } from './src/obsutil.mjs';
 import { loadEnvFile } from './src/env.mjs';
 import { TrajectoryService } from './src/trajectory-service.mjs';
+import { TaskDataError, TaskDataService } from './src/task-data.mjs';
 import { objectPathFromReferer, rewriteHtmlRootUrls } from './src/trajectory.mjs';
 import { createAuth, parseFormBody, renderLoginPage, sanitizeNextTarget } from './src/auth.mjs';
 import { pipeBodyToResponse } from './src/stream.mjs';
@@ -518,6 +519,7 @@ const obs = new ObsutilService({
   cwd: runtime.root || process.cwd(),
 });
 const trajectory = new TrajectoryService(obs);
+const taskData = new TaskDataService(obs);
 
 /**
  * 代理 OBS 对象给轨迹查看器使用。
@@ -1193,6 +1195,41 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === '/api/task/overview') {
+      const folderPath = normalizeFolderPath(url.searchParams.get('path'));
+      const marker = url.searchParams.get('marker') || null;
+      const limit = clampNumber(url.searchParams.get('limit'), 1, 200, 50);
+      try {
+        const page = await taskData.overview(folderPath, {
+          marker,
+          limit,
+          force: url.searchParams.get('refresh') === '1',
+        });
+        sendJson(res, 200, page);
+      } catch (error) {
+        if (!(error instanceof TaskDataError)) throw error;
+        fail(res, error.code === 'not-task-root' ? 400 : 502, error.message, { code: error.code });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/task/detail') {
+      const folderPath = normalizeFolderPath(url.searchParams.get('path'));
+      const file = url.searchParams.get('file') || '';
+      try {
+        const detail = await taskData.detail(folderPath, file, {
+          force: url.searchParams.get('refresh') === '1',
+        });
+        sendJson(res, 200, detail);
+      } catch (error) {
+        if (!(error instanceof TaskDataError)) throw error;
+        const status =
+          error.code === 'bad-request' ? 400 : error.code === 'config-missing' ? 404 : 502;
+        fail(res, status, error.message, { code: error.code });
+      }
+      return;
+    }
+
     if (url.pathname.startsWith('/trajectory/files/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
@@ -1274,6 +1311,13 @@ const server = http.createServer(async (req, res) => {
       if (length) headers['Content-Length'] = length;
       res.writeHead(200, headers);
       await pipeBodyToResponse(res, upstream.body);
+      return;
+    }
+
+    if (url.pathname === '/task' || url.pathname === '/task/') {
+      if (await serveStatic(req, res, '/task/index.html')) return;
+      res.writeHead(404, securityHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }));
+      res.end('任务数据查看器不存在');
       return;
     }
 

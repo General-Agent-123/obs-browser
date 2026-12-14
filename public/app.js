@@ -45,6 +45,7 @@ const ICONS = {
   folderPlus: '<path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3l2.1 2.3H18a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 19.3H6a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M12 11v5M9.5 13.5h5"/>',
   trash: '<path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M6.5 7l.8 12.1A1.9 1.9 0 0 0 9.2 21h5.6a1.9 1.9 0 0 0 1.9-1.9L17.5 7"/><path d="M10 11v6M14 11v6"/>',
   move: '<path d="M4 7h16M4 12h10M4 17h7"/><path d="m17 12 4 3-4 3"/>',
+  task: '<rect x="4.5" y="4" width="15" height="16" rx="2.5"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4.5"/>',
   trajectory: '<g><path d="M8 6.6 4.8 3.4"/><circle cx="4.3" cy="2.9" r="1"/><path d="M16 6.6 19.2 3.4"/><circle cx="19.7" cy="2.9" r="1"/><rect x="2.5" y="6.5" width="19" height="13" rx="5"/><path d="M9.2 9h5.6a3.4 3.4 0 0 1 0 6.8h-2.4l.5 1.8-2.5-1.8H9.2a3.4 3.4 0 0 1 0-6.8z"/><g style="stroke:var(--blue)"><circle cx="9" cy="12.4" r="1.15"/><circle cx="12" cy="12.4" r="1.15"/><circle cx="15" cy="12.4" r="1.15"/></g></g>',
 };
 
@@ -2805,6 +2806,7 @@ function makeRow(entry, index) {
   if (isFolder) {
     actions.append(actionButton('copy', '复制文件夹路径', 'copy'));
     actions.append(actionButton('trajectory', '作为轨迹数据打开', 'trajectory'));
+    actions.append(actionButton('tasks', '查看任务数据', 'task'));
     actions.append(actionButton('download', '复制下载命令', 'download'));
     actions.append(actionButton('delete', '删除文件夹', 'trash'));
   } else {
@@ -4113,6 +4115,9 @@ function handleAction(action, row) {
   if (action === 'copy') copyText(entry.path, entry.type === 'folder' ? '文件夹路径已复制' : '对象路径已复制');
   else if (action === 'trajectory' && entry.type === 'folder') {
     window.open(`/trajectory?path=${encodeURIComponent(entry.path)}`, '_blank', 'noopener');
+  }
+  else if (action === 'tasks' && entry.type === 'folder') {
+    window.open(`/task?path=${encodeURIComponent(entry.path)}`, '_blank', 'noopener');
   }
   else if (action === 'preview' && entry.type === 'file') openInspector(entry);
   else if (action === 'download') downloadOrCopyCommand(entry);

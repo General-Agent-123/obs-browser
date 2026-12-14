@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>任务数据 · OBS Explorer</title>
+    <link rel="stylesheet" href="/task/task.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" title="返回 OBS Explorer">
+        <span class="brand-dot"></span>
+        任务数据
+      </a>
+      <form class="path-form" id="pathForm">
+        <input
+          id="pathInput"
+          class="path-input"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="obs://bucket/task_data/<YYMMDD>/<task_name>/"
+          aria-label="任务根目录路径"
+        />
+        <button class="button button-primary" type="submit">加载</button>
+      </form>
+      <button class="button button-ghost" id="refreshButton" type="button">刷新</button>
+    </header>
+
+    <main class="layout">
+      <aside class="task-panel" aria-label="任务列表">
+        <div class="panel-head">
+          <span id="listTitle">任务列表</span>
+          <span class="panel-count" id="listCount"></span>
+        </div>
+        <input
+          id="filterInput"
+          class="filter-input"
+          type="search"
+          placeholder="按任务 ID 过滤…"
+          aria-label="按任务 ID 过滤"
+        />
+        <div class="task-list" id="taskList" role="listbox" aria-label="任务"></div>
+        <button class="button button-ghost load-more" id="loadMoreButton" type="button" hidden>
+          加载更多
+        </button>
+      </aside>
+
+      <section class="detail-panel" id="detailPanel" aria-live="polite">
+        <div class="state-card">
+          <h2>从一个任务根目录开始</h2>
+          <p>
+            在 OBS Explorer 里点击文件夹行的「查看任务数据」按钮，或在上方输入一个包含
+            <code>task_configs/</code> 与 <code>environments/</code> 的目录路径。
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <script src="/task/task.js" type="module"></script>
+  </body>
+</html>
