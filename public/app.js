@@ -29,7 +29,6 @@ const ICONS = {
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   download: '<path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 20h14"/>',
   eye: '<path d="M2.7 12s3.4-5.6 9.3-5.6 9.3 5.6 9.3 5.6-3.4 5.6-9.3 5.6S2.7 12 2.7 12Z"/><circle cx="12" cy="12" r="2.4"/>',
-  chevronRight: '<path d="m9 6 6 6-6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   star: '<path d="m12 3.8 2.5 5 5.5.8-4 3.9.95 5.5-4.95-2.6-4.95 2.6L8 13.5l-4-3.9 5.5-.8z"/>',
@@ -46,7 +45,7 @@ const ICONS = {
   folderPlus: '<path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3l2.1 2.3H18a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 19.3H6a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M12 11v5M9.5 13.5h5"/>',
   trash: '<path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/><path d="M6.5 7l.8 12.1A1.9 1.9 0 0 0 9.2 21h5.6a1.9 1.9 0 0 0 1.9-1.9L17.5 7"/><path d="M10 11v6M14 11v6"/>',
   move: '<path d="M4 7h16M4 12h10M4 17h7"/><path d="m17 12 4 3-4 3"/>',
-  trajectory: '<path d="M3 12h3.2l2.3-6 3.6 12 2.4-6H21"/>',
+  trajectory: '<g><path d="M8 6.6 4.8 3.4"/><circle cx="4.3" cy="2.9" r="1"/><path d="M16 6.6 19.2 3.4"/><circle cx="19.7" cy="2.9" r="1"/><rect x="2.5" y="6.5" width="19" height="13" rx="5"/><path d="M9.2 9h5.6a3.4 3.4 0 0 1 0 6.8h-2.4l.5 1.8-2.5-1.8H9.2a3.4 3.4 0 0 1 0-6.8z"/><g style="stroke:var(--blue)"><circle cx="9" cy="12.4" r="1.15"/><circle cx="12" cy="12.4" r="1.15"/><circle cx="15" cy="12.4" r="1.15"/></g></g>',
 };
 
 const state = {
@@ -2807,7 +2806,6 @@ function makeRow(entry, index) {
     actions.append(actionButton('copy', '复制文件夹路径', 'copy'));
     actions.append(actionButton('trajectory', '作为轨迹数据打开', 'trajectory'));
     actions.append(actionButton('download', '复制下载命令', 'download'));
-    actions.append(actionButton('open', '打开文件夹', 'chevronRight'));
     actions.append(actionButton('delete', '删除文件夹', 'trash'));
   } else {
     const needsScript = (entry.sizeBytes ?? 0) > downloadLimit();
@@ -4116,7 +4114,6 @@ function handleAction(action, row) {
   else if (action === 'trajectory' && entry.type === 'folder') {
     window.open(`/trajectory?path=${encodeURIComponent(entry.path)}`, '_blank', 'noopener');
   }
-  else if (action === 'open' && entry.type === 'folder') loadPath(entry.path);
   else if (action === 'preview' && entry.type === 'file') openInspector(entry);
   else if (action === 'download') downloadOrCopyCommand(entry);
   else if (action === 'delete') openDeleteModal(entry);
