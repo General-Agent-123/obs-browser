@@ -494,7 +494,11 @@ async function startCount(target, { force = false } = {}) {
     };
   }
 
-  if (state.path === target) renderTitle();
+  // 统计完成后顶部 meta 和底部状态栏都要刷新（状态栏也展示总数）
+  if (state.path === target) {
+    renderTitle();
+    renderStatus();
+  }
 }
 
 function formatTotalCount(count) {
@@ -2412,7 +2416,13 @@ function renderTitle() {
     dom.folderMeta.textContent = '此路径下没有对象';
   } else {
     const sizeText = state.totalBytes > 0 ? ` · ${formatBytes(state.totalBytes)}` : '';
-    const moreText = state.nextMarker ? ' · 还有更多' : '';
+    // 后台统计完成后直接显示全目录总数，比笼统的“还有更多”信息量更大；
+    // 还在统计或统计失败时才退回“还有更多”。
+    const moreText = state.nextMarker
+      ? count.status === 'done'
+        ? ` · 全目录共 ${formatTotalCount(count)} 项`
+        : ' · 还有更多'
+      : '';
     dom.folderMeta.textContent = `本页 ${state.folders} 个文件夹 · ${state.objects} 个对象${sizeText}${moreText}`;
   }
 
@@ -2915,7 +2925,12 @@ function renderStatus() {
   else if (state.loading) dom.footStatus.textContent = '正在通过 obsutil 同步目录';
   else if (state.error) dom.footStatus.textContent = '目录同步失败';
   else {
-    dom.footStatus.textContent = `${state.entries.length} 项已加载${state.nextMarker ? ' · 还有更多' : ''}`;
+    const loaded = state.entries.length.toLocaleString('zh-CN');
+    // 总数已知时显示“已加载 / 总数”，避免与顶部一样留下含糊的“还有更多”
+    const suffix = state.nextMarker && state.count.status === 'done'
+      ? ` / ${formatTotalCount(state.count)} 项已加载`
+      : ` 项已加载${state.nextMarker ? ' · 还有更多' : ''}`;
+    dom.footStatus.textContent = `${loaded}${suffix}`;
   }
 
   dom.endpointLabel.textContent = state.meta?.endpoint || '本地 obsutil';
