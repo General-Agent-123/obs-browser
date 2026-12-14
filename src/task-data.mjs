@@ -13,6 +13,10 @@
  * JSONC（示例仓库里是 .jsonc，实际部署多为 .json）。
  */
 
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 // 任务文件名允许任意 Unicode（中文任务名很常见），只禁止路径分隔符与控制字符
 const CONFIG_FILE_RE = /^[^/\\\u0000-\u001f\u007f]+\.jsonc?$/;
 const UNSAFE_ID_RE = /[/\\\u0000-\u001f\u007f]/;
@@ -146,6 +150,174 @@ export function detectTaskRoot(listResult = {}) {
   return names.has('task_configs') && names.has('environments');
 }
 
+/* 题面统计 --------------------------------------------------------------- */
+
+const STATS_TTL = 5 * 60_000;
+
+// 正常区间内均匀切分的桶数；两端 outlier 各占一个独立桶
+const INNER_BUCKET_COUNT = 4;
+
+// CJK 统一表意文字（含扩展 A 与兼容区）
+const HAN_GLOBAL_RE = /[㐀-䶿一-鿿豈-﫿]/g;
+const LATIN_GLOBAL_RE = /[A-Za-z]/g;
+
+// 英文单词：连续字母，允许词内连字符/撇号
+const WORD_RE = /[A-Za-z]+(?:[-'’][A-Za-z]+)*/g;
+
+/** 题面等效字数：中文按汉字数，英文每词按 2 字；数字与标点不计 */
+export function countPromptUnits(text) {
+  const raw = String(text ?? '');
+  const han = (raw.match(HAN_GLOBAL_RE) || []).length;
+  const words = (raw.match(WORD_RE) || []).length;
+  return han + words * 2;
+}
+
+/** 汉字多于拉丁字母算中文，反之算英文，二者都没有算其他 */
+export function promptLanguage(text) {
+  const raw = String(text ?? '');
+  const han = (raw.match(HAN_GLOBAL_RE) || []).length;
+  const latin = (raw.match(LATIN_GLOBAL_RE) || []).length;
+  if (han === 0 && latin === 0) return 'other';
+  return han > latin ? 'zh' : 'en';
+}
+
+/** 线性插值分位数；输入需已排序 */
+function percentile(sorted, p) {
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * p;
+  const lower = Math.floor(pos);
+  const upper = Math.ceil(pos);
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (pos - lower);
+}
+
+/** 把一段数值均匀切分；返回的桶按右开区间 [min, max) 计数 */
+function buildEvenBuckets(values, kind = 'inner') {
+  if (!values.length) return [];
+  const min = values[0];
+  const max = values[values.length - 1];
+  if (max === min) {
+    return [{ label: String(min), min, max: max + 1, count: values.length, kind }];
+  }
+  const span = max - min + 1;
+  const bucketCount = Math.min(INNER_BUCKET_COUNT, span);
+  const edges = [];
+  for (let i = 0; i <= bucketCount; i += 1) {
+    const edge = Math.round(min + (span * i) / bucketCount);
+    if (!edges.length || edge > edges[edges.length - 1]) edges.push(edge);
+  }
+  const buckets = [];
+  for (let i = 0; i < edges.length - 1; i += 1) {
+    const lo = edges[i];
+    const hi = edges[i + 1];
+    buckets.push({
+      label: hi - 1 > lo ? `${lo}–${hi - 1}` : String(lo),
+      min: lo,
+      max: hi,
+      count: values.filter((value) => value >= lo && value < hi).length,
+      kind,
+    });
+  }
+  return buckets;
+}
+
+/** IQR 边界；数据相同或 IQR 无效时退化为 min/max */
+function computeOutlierBounds(sorted) {
+  if (!sorted.length) return { low: 0, high: 0 };
+  const min = sorted[0];
+  const max = sorted[sorted.length - 1];
+  if (max === min) return { low: min, high: max };
+  const q1 = percentile(sorted, 0.25);
+  const q3 = percentile(sorted, 0.75);
+  const iqr = q3 - q1;
+  if (!(iqr > 0)) return { low: min, high: max };
+  return {
+    low: Math.max(min, q1 - 1.5 * iqr),
+    high: Math.min(max, q3 + 1.5 * iqr),
+  };
+}
+
+/** 用 IQR 识别超短/超长题面并单独成桶，剩余部分均匀分 4 桶 */
+function buildLengthBuckets(values) {
+  if (!values.length) return [];
+  const sorted = [...values].sort((a, b) => a - b);
+  const min = sorted[0];
+  const max = sorted[sorted.length - 1];
+  if (max === min) {
+    return [{ label: String(min), min, max: max + 1, count: sorted.length, kind: 'inner' }];
+  }
+
+  const { low, high } = computeOutlierBounds(sorted);
+
+  const short = sorted.filter((value) => value < low);
+  const long = sorted.filter((value) => value > high);
+  const inner = sorted.filter((value) => value >= low && value <= high);
+  const buckets = [];
+  if (short.length) {
+    buckets.push({
+      label: `< ${Math.ceil(low)}`,
+      min: null,
+      max: Math.ceil(low),
+      count: short.length,
+      kind: 'outlier-short',
+    });
+  }
+  buckets.push(...buildEvenBuckets(inner));
+  if (long.length) {
+    buckets.push({
+      label: `> ${Math.floor(high)}`,
+      min: Math.floor(high),
+      max: null,
+      count: long.length,
+      kind: 'outlier-long',
+    });
+  }
+  return buckets;
+}
+
+/** 聚合一组题面的字数分布与语言分布 */
+export function buildPromptStats(entries = []) {
+  const values = [];
+  const languages = { zh: 0, en: 0, other: 0 };
+  let scanned = 0;
+  let failed = 0;
+  let totalChars = 0;
+  for (const entry of entries) {
+    if (!entry || entry.error) {
+      failed += 1;
+      continue;
+    }
+    scanned += 1;
+    const text = String(entry.text ?? '');
+    const chars = countPromptUnits(text);
+    totalChars += chars;
+    values.push(chars);
+    languages[promptLanguage(text)] += 1;
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    total: entries.length,
+    scanned,
+    failed,
+    averageChars: scanned ? Math.round(totalChars / scanned) : 0,
+    lengthBuckets: buildLengthBuckets(values),
+    // 前端按容器宽度重新分桶时使用原始数值与 IQR 边界
+    values: sorted,
+    outlierBounds: computeOutlierBounds(sorted),
+    languages,
+  };
+}
+
+/** 从单个 task_config 文本提取题面；解析失败返回 error 标记 */
+function promptEntryFromText(text) {
+  try {
+    const config = parseJsonc(text);
+    const queries = Array.isArray(config?.queries) ? config.queries : [];
+    return { text: queries.map((query) => String(query?.text ?? '')).join('\n') };
+  } catch {
+    return { error: true };
+  }
+}
+
 /** 提取详情页顶部需要的摘要信息 */
 export function summarizeTask(config) {
   const value = config && typeof config === 'object' ? config : {};
@@ -208,6 +380,8 @@ function resolveEnvDir(root, config, fallbackId) {
 export class TaskDataService {
   constructor(obs) {
     this.obs = obs;
+    this.statsCache = new Map();
+    this.statsInflight = new Map();
   }
 
   /** 任务根目录下的任务列表（分页） */
@@ -273,6 +447,152 @@ export class TaskDataService {
       environment,
       warnings,
     };
+  }
+
+  /** 全目录题面统计（字数分布、中英文分布） */
+  async stats(folderPath, { force = false, onProgress = null, maxTasks = 5000, concurrency = 12 } = {}) {
+    const root = normalizeRoot(folderPath);
+    if (!force) {
+      const cached = this.statsCache.get(root);
+      if (cached && Date.now() - cached.at < STATS_TTL) {
+        return { ...cached.value, cached: true };
+      }
+      const pending = this.statsInflight.get(root);
+      if (pending) return pending;
+    }
+    const task = this.computeStats(root, { maxTasks, concurrency, onProgress })
+      .then((value) => {
+        this.statsCache.set(root, { at: Date.now(), value });
+        return value;
+      })
+      .finally(() => {
+        this.statsInflight.delete(root);
+      });
+    this.statsInflight.set(root, task);
+    return task;
+  }
+
+  /** 遍历 task_configs 的所有分页，并发读取题面 */
+  async computeStats(root, { maxTasks, concurrency, onProgress }) {
+    const startedAt = Date.now();
+    const rootList = await this.obs.list(root, { limit: 1000 });
+    if (!detectTaskRoot(rootList)) {
+      throw new TaskDataError(
+        '该目录不是任务根目录（需要同时包含 task_configs/ 和 environments/）',
+        { code: 'not-task-root' },
+      );
+    }
+
+    const configsDir = `${root}task_configs/`;
+    const files = [];
+    let marker = null;
+    let hasMore = true;
+    while (hasMore && files.length <= maxTasks) {
+      const page = await this.obs.list(configsDir, { marker, limit: 1000 });
+      const objects = Array.isArray(page.objects) ? page.objects : [];
+      for (const entry of objects) {
+        if (entry && entry.type !== 'folder' && taskIdFromConfigFilename(entry.name)) {
+          files.push(entry);
+        }
+      }
+      marker = page.nextMarker || null;
+      hasMore = Boolean(marker);
+    }
+
+    const truncated = files.length > maxTasks;
+    const selected = files.slice(0, maxTasks);
+    const total = selected.length;
+    const entries = new Array(total);
+    let scanned = 0;
+
+    // 数千个小文件逐个 cat 要几分钟；优先用一次 obsutil cp -r 拉取到临时目录，
+    // 目录被截断或批量下载失败时回退到逐文件读取。
+    let downloadedDir = null;
+    if (!truncated && typeof this.obs.run === 'function') {
+      downloadedDir = await this.downloadConfigs(configsDir);
+    }
+
+    try {
+      if (downloadedDir) {
+        for (let index = 0; index < total; index += 1) {
+          const entry = selected[index];
+          try {
+            const text = await fs.readFile(path.join(downloadedDir.base, entry.name), 'utf8');
+            entries[index] = promptEntryFromText(text);
+          } catch {
+            entries[index] = { error: true };
+          }
+          scanned += 1;
+          if (scanned % 200 === 0) onProgress?.({ scanned, total });
+        }
+        onProgress?.({ scanned, total });
+      } else {
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(concurrency, total) }, async () => {
+          while (true) {
+            const index = cursor;
+            cursor += 1;
+            if (index >= total) return;
+            const entry = selected[index];
+            try {
+              const text = await this.obs.catText(`${configsDir}${entry.name}`);
+              entries[index] = promptEntryFromText(text);
+            } catch {
+              entries[index] = { error: true };
+            }
+            scanned += 1;
+            onProgress?.({ scanned, total });
+          }
+        });
+        await Promise.all(workers);
+      }
+    } finally {
+      if (downloadedDir) {
+        await fs.rm(downloadedDir.root, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+
+    const taskValues = [];
+    for (let index = 0; index < total; index += 1) {
+      const entry = entries[index];
+      if (entry && !entry.error) {
+        taskValues.push({ file: selected[index].name, chars: countPromptUnits(entry.text) });
+      }
+    }
+
+    return {
+      ok: true,
+      path: root,
+      ...buildPromptStats(entries),
+      taskValues,
+      truncated,
+      maxTasks,
+      elapsedMs: Date.now() - startedAt,
+      cached: false,
+    };
+  }
+
+  /** 批量下载 task_configs 到临时目录；失败返回 null 由调用方回退 */
+  async downloadConfigs(configsDir) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'obs-task-stats-'));
+    try {
+      await this.obs.run(['cp', configsDir, `${dir}/`, '-r', '-f', '-j=20'], {
+        timeoutMs: 600_000,
+      });
+      // obsutil cp -r 会保留源目录名，文件通常落在 <dir>/task_configs/ 下；
+      // 同时兼容直接落在 <dir>/ 的情况。
+      let base = dir;
+      try {
+        const info = await fs.stat(path.join(dir, 'task_configs'));
+        if (info.isDirectory()) base = path.join(dir, 'task_configs');
+      } catch {
+        // 保持 dir
+      }
+      return { root: dir, base };
+    } catch {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+      return null;
+    }
   }
 
   /** 读取 environments/<task_id>/ 下的画像、判据与映射文件 */

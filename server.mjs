@@ -1230,6 +1230,43 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === '/api/task/stats') {
+      const folderPath = normalizeFolderPath(url.searchParams.get('path'));
+      const force = url.searchParams.get('refresh') === '1';
+      res.writeHead(
+        200,
+        securityHeaders({
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        }),
+      );
+      let closed = false;
+      res.on('close', () => {
+        closed = true;
+      });
+      const send = (payload) => {
+        if (!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+      try {
+        const stats = await taskData.stats(folderPath, {
+          force,
+          onProgress: ({ scanned, total }) => send({ type: 'progress', scanned, total }),
+        });
+        send({ type: 'done', stats });
+      } catch (error) {
+        if (error instanceof TaskDataError) {
+          send({ type: 'error', message: error.message, code: error.code });
+        } else {
+          send({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+        }
+      } finally {
+        if (!res.writableEnded) res.end();
+      }
+      return;
+    }
+
     if (url.pathname.startsWith('/trajectory/files/')) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');

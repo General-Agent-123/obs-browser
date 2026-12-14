@@ -4,6 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>任务数据 · OBS Explorer</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23080b12'/%3E%3Crect x='16' y='12' width='32' height='40' rx='5' fill='none' stroke='%235eead4' stroke-width='3'/%3E%3Cpath d='M23 24h18M23 32h18M23 40h11' stroke='%235eead4' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="/task/task.css" />
   </head>
   <body>
@@ -27,6 +31,25 @@
       <button class="button button-ghost" id="refreshButton" type="button">刷新</button>
     </header>
 
+    <section class="stats-bar" id="statsBar" hidden aria-live="polite">
+      <div class="stats-head">
+        <span class="stats-title">目录统计</span>
+        <span class="stats-state" id="statsState"></span>
+        <button class="button button-ghost stats-refresh" id="statsRefreshButton" type="button">
+          重新统计
+        </button>
+        <button
+          class="button button-ghost stats-toggle"
+          id="statsToggleButton"
+          type="button"
+          aria-expanded="true"
+        >
+          收起
+        </button>
+      </div>
+      <div class="stats-grid" id="statsGrid"></div>
+    </section>
+
     <main class="layout">
       <aside class="task-panel" aria-label="任务列表">
         <div class="panel-head">
@@ -40,6 +63,10 @@
           placeholder="按任务 ID 过滤…"
           aria-label="按任务 ID 过滤"
         />
+        <div class="list-filter" id="listFilter" hidden>
+          <span id="listFilterText"></span>
+          <button class="list-filter-clear" id="clearListFilter" type="button">清除</button>
+        </div>
         <div class="task-list" id="taskList" role="listbox" aria-label="任务"></div>
         <button class="button button-ghost load-more" id="loadMoreButton" type="button" hidden>
           加载更多
@@ -56,6 +83,8 @@
         </div>
       </section>
     </main>
+
+    <div class="hist-tooltip" id="histTooltip" hidden></div>
 
     <script src="/task/task.js" type="module"></script>
   </body>

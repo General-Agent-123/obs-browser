@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
   TaskDataError,
   TaskDataService,
+  buildPromptStats,
   buildTaskEntries,
+  countPromptUnits,
   detectTaskRoot,
   parseJsonc,
+  promptLanguage,
   summarizeTask,
   taskIdFromConfigFilename,
 } from '../src/task-data.mjs';
@@ -266,4 +272,210 @@ test('detail reads environment folders with unicode ids', async () => {
   const detail = await service.detail(ROOT, file);
   assert.equal(detail.taskId, id);
   assert.deepEqual(detail.environment.profile.value, { name: '玩家' });
+});
+
+test('countPromptUnits weights chinese by char and english by 2 per word', () => {
+  assert.equal(countPromptUnits('中文 提示'), 4);
+  assert.equal(countPromptUnits('hello world'), 4);
+  assert.equal(countPromptUnits("这是一段中文 with a few words, don't stop"), 6 + 2 * 6);
+  assert.equal(countPromptUnits('123 !!!'), 0);
+  assert.equal(countPromptUnits('   \n'), 0);
+});
+
+test('promptLanguage classifies chinese, english and other', () => {
+  assert.equal(promptLanguage('请帮我做一个落地页'), 'zh');
+  assert.equal(promptLanguage('Build me a landing page'), 'en');
+  assert.equal(promptLanguage('这是一个中文的提示词，里面只有少量 english 单词'), 'zh');
+  assert.equal(promptLanguage('Build a page for 中文 users'), 'en');
+  assert.equal(promptLanguage('123 !!!'), 'other');
+});
+
+test('buildPromptStats isolates short and long outliers', () => {
+  const entries = [
+    ...Array.from({ length: 20 }, (_, i) => ({ text: '中'.repeat(300 + i) })),
+    ...Array.from({ length: 20 }, (_, i) => ({ text: '中'.repeat(400 + i) })),
+    { text: '中'.repeat(5) },
+    { text: '中'.repeat(20000) },
+  ];
+  const stats = buildPromptStats(entries);
+  const shortBucket = stats.lengthBuckets.find((bucket) => bucket.kind === 'outlier-short');
+  const longBucket = stats.lengthBuckets.find((bucket) => bucket.kind === 'outlier-long');
+  assert.equal(shortBucket.count, 1);
+  assert.equal(longBucket.count, 1);
+  assert.equal(stats.lengthBuckets.filter((bucket) => bucket.kind === 'inner').length, 4);
+  assert.equal(
+    stats.lengthBuckets.reduce((sum, bucket) => sum + bucket.count, 0),
+    42,
+  );
+});
+
+test('buildPromptStats returns a single bucket for identical lengths', () => {
+  const stats = buildPromptStats([
+    { text: '中'.repeat(300) },
+    { text: '中'.repeat(300) },
+  ]);
+  assert.equal(stats.lengthBuckets.length, 1);
+  assert.equal(stats.lengthBuckets[0].count, 2);
+});
+
+test('buildPromptStats exposes sorted values and outlier bounds', () => {
+  const stats = buildPromptStats([
+    { text: '中'.repeat(300) },
+    { text: '中'.repeat(100) },
+    { text: '中'.repeat(500) },
+  ]);
+  assert.deepEqual(stats.values, [100, 300, 500]);
+  assert.ok(stats.outlierBounds.low <= 100);
+  assert.ok(stats.outlierBounds.high >= 500);
+});
+
+test('buildPromptStats buckets lengths and counts languages', () => {
+  const stats = buildPromptStats([
+    { text: '中'.repeat(150) },
+    { text: 'word '.repeat(175) },
+    { text: 'word '.repeat(300) },
+    { text: 'word '.repeat(600) },
+    { text: '中'.repeat(6000) },
+    { error: true },
+  ]);
+  assert.equal(stats.total, 6);
+  assert.equal(stats.scanned, 5);
+  assert.equal(stats.failed, 1);
+  const outliers = stats.lengthBuckets.filter((bucket) => bucket.kind !== 'inner');
+  const inner = stats.lengthBuckets.filter((bucket) => bucket.kind === 'inner');
+  assert.equal(outliers.length, 1);
+  assert.equal(outliers[0].kind, 'outlier-long');
+  assert.equal(outliers[0].count, 1);
+  assert.equal(inner.length, 4);
+  assert.equal(
+    inner.reduce((sum, bucket) => sum + bucket.count, 0),
+    4,
+  );
+  assert.deepEqual(stats.languages, { zh: 2, en: 3, other: 0 });
+  assert.equal(stats.averageChars, 1660);
+});
+
+test('stats walks pages, reports progress and tolerates failures', async () => {
+  const configsDir = `${ROOT}task_configs/`;
+  const obs = fakeObs({
+    lists: {
+      [ROOT]: rootList,
+      [configsDir]: {
+        entries: [
+          { type: 'file', name: 'a.json', path: `${configsDir}a.json` },
+          { type: 'file', name: 'b.json', path: `${configsDir}b.json` },
+        ],
+        objects: [
+          { type: 'file', name: 'a.json', path: `${configsDir}a.json` },
+          { type: 'file', name: 'b.json', path: `${configsDir}b.json` },
+        ],
+        folders: [],
+        nextMarker: null,
+      },
+    },
+    texts: {
+      [`${configsDir}a.json`]: JSON.stringify({ queries: [{ text: '中'.repeat(300) }] }),
+      // b.json 缺失，catText 会抛错
+    },
+  });
+  const service = new TaskDataService(obs);
+  const progress = [];
+  const stats = await service.stats(ROOT, { onProgress: (item) => progress.push(item) });
+  assert.equal(stats.total, 2);
+  assert.equal(stats.scanned, 1);
+  assert.equal(stats.failed, 1);
+  assert.equal(stats.lengthBuckets.length, 1);
+  assert.equal(stats.lengthBuckets[0].count, 1);
+  assert.deepEqual(stats.taskValues, [{ file: 'a.json', chars: 300 }]);
+  assert.equal(stats.languages.zh, 1);
+  assert.equal(progress.at(-1).scanned, 2);
+  assert.equal(progress.at(-1).total, 2);
+});
+
+test('stats caches results until forced', async () => {
+  const configsDir = `${ROOT}task_configs/`;
+  const obs = fakeObs({
+    lists: {
+      [ROOT]: rootList,
+      [configsDir]: {
+        entries: [{ type: 'file', name: 'a.json', path: `${configsDir}a.json` }],
+        objects: [{ type: 'file', name: 'a.json', path: `${configsDir}a.json` }],
+        folders: [],
+        nextMarker: null,
+      },
+    },
+    texts: {
+      [`${configsDir}a.json`]: JSON.stringify({ queries: [{ text: 'hello world' }] }),
+    },
+  });
+  const service = new TaskDataService(obs);
+  const first = await service.stats(ROOT);
+  const second = await service.stats(ROOT);
+  assert.equal(second.cached, true);
+  assert.deepEqual(second.languages, first.languages);
+  assert.equal(obs.calls.list.filter((call) => call.path === configsDir).length, 1);
+  await service.stats(ROOT, { force: true });
+  assert.equal(obs.calls.list.filter((call) => call.path === configsDir).length, 2);
+});
+
+test('stats marks truncated beyond maxTasks', async () => {
+  const configsDir = `${ROOT}task_configs/`;
+  const files = ['a.json', 'b.json', 'c.json'];
+  const obs = fakeObs({
+    lists: {
+      [ROOT]: rootList,
+      [configsDir]: {
+        entries: files.map((name) => ({ type: 'file', name, path: `${configsDir}${name}` })),
+        objects: files.map((name) => ({ type: 'file', name, path: `${configsDir}${name}` })),
+        folders: [],
+        nextMarker: null,
+      },
+    },
+    texts: Object.fromEntries(
+      files.map((name) => [`${configsDir}${name}`, JSON.stringify({ queries: [{ text: 'hi' }] })]),
+    ),
+  });
+  const service = new TaskDataService(obs);
+  const stats = await service.stats(ROOT, { maxTasks: 2 });
+  assert.equal(stats.total, 2);
+  assert.equal(stats.truncated, true);
+});
+
+test('stats bulk-downloads configs when obsutil run is available', async () => {
+  const configsDir = `${ROOT}task_configs/`;
+  const obs = fakeObs({
+    lists: {
+      [ROOT]: rootList,
+      [configsDir]: {
+        entries: [{ type: 'file', name: 'a.json', path: `${configsDir}a.json` }],
+        objects: [{ type: 'file', name: 'a.json', path: `${configsDir}a.json` }],
+        folders: [],
+        nextMarker: null,
+      },
+    },
+    // 故意不提供 catText：如果走逐文件路径，scanned 会是 0
+    texts: {},
+  });
+  let runArgs = null;
+  obs.run = async (args) => {
+    runArgs = args;
+    const dir = args[2];
+    // obsutil cp -r 会保留源目录名，文件落在 <目标>/task_configs/ 下
+    const base = path.join(dir, 'task_configs');
+    await fs.mkdir(base, { recursive: true });
+    await fs.writeFile(
+      path.join(base, 'a.json'),
+      JSON.stringify({ queries: [{ text: '中文题面测试' }] }),
+    );
+    return { stdout: '', stderr: '' };
+  };
+  const service = new TaskDataService(obs);
+  const stats = await service.stats(ROOT);
+  assert.equal(stats.total, 1);
+  assert.equal(stats.scanned, 1);
+  assert.equal(stats.failed, 0);
+  assert.equal(stats.languages.zh, 1);
+  assert.equal(runArgs[0], 'cp');
+  assert.equal(runArgs[1], configsDir);
+  await assert.rejects(() => fs.access(runArgs[2]), { code: 'ENOENT' });
 });
